@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>供應鏈啤酒遊戲｜長鞭效應模擬</title>
+<style>
+:root{--bg:#0f172a;--card:#1e293b;--ink:#e2e8f0;--mut:#94a3b8;--acc:#f59e0b;--line:#334155;--ok:#4ade80;--bad:#f87171}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,"Noto Sans TC",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+header,main,footer{max-width:1100px;margin:auto;padding:16px}h1{font-size:1.7rem;margin:.2em 0}h2{font-size:1.2rem;color:var(--acc)}
+.sub{color:var(--mut)}.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin:14px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px}
+label{display:block;font-size:.85rem;color:var(--mut)}input,select{width:100%;padding:9px;border-radius:8px;border:1px solid var(--line);background:#0b1220;color:var(--ink);font-size:1rem}
+button{background:var(--acc);color:#451a03;border:0;border-radius:10px;padding:10px 16px;font-weight:700;cursor:pointer;margin:6px 6px 6px 0}
+button.alt{background:#334155;color:var(--ink)}
+.chain{display:flex;flex-wrap:wrap;gap:8px;align-items:stretch}.ech{flex:1;min-width:140px;background:#0b1220;border:2px solid var(--line);border-radius:12px;padding:10px}
+.ech.me{border-color:var(--acc)}.ech b{font-size:1.05rem}.arrow{align-self:center;font-size:1.3rem;color:var(--mut)}
+table{border-collapse:collapse;width:100%;font-size:.85rem;display:block;overflow-x:auto}th,td{border:1px solid var(--line);padding:5px 8px;text-align:center;white-space:nowrap}th{background:#0b1220}
+canvas{width:100%;height:260px;background:#0b1220;border-radius:10px}
+.bar{display:flex;align-items:center;gap:8px;margin:4px 0}.bar .nm{width:90px}.bar .tr{flex:1;background:#0b1220;height:18px;border-radius:6px;overflow:hidden}.bar .fl{height:100%}
+footer{color:var(--mut);font-size:.85rem;border-top:1px solid var(--line)}
+@media(max-width:560px){h1{font-size:1.35rem}.arrow{display:none}}
+</style>
+</head>
+<body>
+<header>
+<h1>🍺 供應鏈啤酒遊戲</h1>
+<p class="sub">MIT 經典「啤酒遊戲」：零售商 → 批發商 → 經銷商 → 工廠。消費者需求只小幅變動，訂單波動卻沿供應鏈向上游放大——這就是<b>長鞭效應（Bullwhip Effect）</b>。</p>
+</header>
+<main>
+<section class="card">
+<h2>⚙️ 遊戲設定</h2>
+<div class="grid">
+<label>你扮演的階層<select id="roleSel">
+<option value="0">零售商</option><option value="1">批發商</option><option value="2">經銷商</option><option value="3">工廠</option><option value="-1">旁觀（全 AI）</option>
+</select></label>
+<label>消費者需求型態<select id="patternSel">
+<option value="step">階梯上升（4 → 8）</option><option value="seasonal">季節性波動</option>
+<option value="random">隨機波動</option><option value="constant">穩定需求（4）</option>
+</select></label>
+<label>總週數<input id="weeksIn" type="number" min="10" max="104" value="52"></label>
+<label>隨機種子<input id="seedIn" type="number" value="7"></label>
+</div>
+<p class="sub">規則：訂單隔週才成為上游需求；出貨需 2 週運送（工廠生產需 3 週）。持有成本 $0.5/單位/週，缺貨（欠單）成本 $1/單位/週。AI 採用 base-stock（基準存貨）政策：依指數平滑預測把存貨位置補到目標水準。</p>
+<button id="btnReset">🔄 開始新局</button>
+<button id="btnAuto" class="alt">⏩ 自動跑完全程（AI 代打你的階層）</button>
+</section>
+
+<section class="card">
+<h2>🏭 供應鏈即時狀態 <span class="sub" id="weekLabel"></span></h2>
+<div class="chain" id="chainBox"></div>
+<div class="grid" style="margin-top:12px">
+<label>你本週的訂單量（工廠＝生產量）<input id="orderIn" type="number" min="0" max="500" value="4"></label>
+</div>
+<button id="btnStep">▶ 送出訂單，推進一週</button>
+<p id="msg" role="status"></p>
+</section>
+
+<section class="card">
+<h2>📈 庫存與訂單走勢</h2>
+<canvas id="chartCanvas" width="1000" height="260" aria-label="庫存與訂單圖"></canvas>
+<div id="chartLegend"></div>
+<h2>🐂 長鞭效應：各階層訂單變異數</h2>
+<div id="bullBox"></div>
+<p class="sub">變異數比 = 該階層訂單變異數 ÷ 消費者需求變異數。比值沿上游遞增，就是長鞭效應的量化證據。</p>
+</section>
+
+<section class="card">
+<h2>🧾 成本結算</h2>
+<div id="costBox"></div>
+</section>
+
+<section class="card">
+<h2>📖 為什麼訂單會被放大？</h2>
+<p>每個階層只能看到下游的訂單，看不到真正的消費者需求。當需求階梯上升時，零售商為了補庫存加安全存量而多訂；批發商把這波「多訂」誤認為需求暴增，又加碼訂更多；層層放大後，工廠面對的是劇烈震盪的假需求。對策包括：分享真實銷售資訊、縮短前置時間、平滑訂單政策、減少批次訂購。</p>
+</section>
+</main>
+<footer><p>免責聲明：本網站為教育用途的模擬遊戲，成本、需求與 AI 政策皆為簡化模型，不構成任何供應鏈或商業決策建議。</p></footer>
+<script>
+"use strict";
+function mulberry32(seed){let a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const ECHELONS=[
+ {id:"retailer",name:"零售商",color:"#38bdf8",lead:2},
+ {id:"wholesaler",name:"批發商",color:"#4ade80",lead:2},
+ {id:"distributor",name:"經銷商",color:"#facc15",lead:2},
+ {id:"factory",name:"工廠",color:"#f472b6",lead:3}
+];
+const HOLDING=0.5,STOCKOUT=1.0,ALPHA=0.3,SAFETY=8,COVER=4;
+function demandAt(pattern,week,rng){
+ if(pattern==="step")return week<=4?4:8;
+ if(pattern==="constant")return 4;
+ if(pattern==="seasonal")return Math.max(0,Math.round(8+5*Math.sin(2*Math.PI*(week-1)/26)));
+ if(pattern==="random")return Math.max(0,Math.round(8+(rng?rng():Math.random())*8-4));
+ return 4;
+}
+function variance(arr){
+ if(!arr.length)return 0;
+ const m=arr.reduce((a,b)=>a+b,0)/arr.length;
+ return arr.reduce((s,v)=>s+(v-m)*(v-m),0)/arr.length;
+}
+function createSim(opts){
+ opts=opts||{};
+ const pattern=opts.pattern||"step",seed=opts.seed==null?7:opts.seed;
+ const rng=mulberry32(seed);
+ // pre-generate external demand so random pattern is reproducible
+ const weeks=opts.weeks||52,demandSeries=[];
+ for(let w=1;w<=weeks;w++)demandSeries.push(demandAt(pattern,w,rng));
+ return{
+  pattern,seed,weeks,week:0,demandSeries,
+  userEchelon:opts.userEchelon==null?0:opts.userEchelon,
+  inventory:[12,12,12,12],backlog:[0,0,0,0],
+  pipeline:[ [4,4],[4,4],[4,4],[4,4,4] ],
+  prevOrders:[4,4,4,4],forecast:[4,4,4,4],
+  costs:[0,0,0,0],holdingCosts:[0,0,0,0],stockoutCosts:[0,0,0,0],
+  history:[], // per week: {week,demand,records:[{inventory,backlog,arrivals,shipped,demand,order,cost}]}
+  orderHistory:[[],[],[],[]],inventoryHistory:[[],[],[],[]]
+ };
+}
+function pipelineTotal(sim,i){return sim.pipeline[i].reduce((a,b)=>a+b,0)}
+function inventoryPosition(sim,i){
+ const owed=i<3?sim.backlog[i+1]:0; // upstream backlog owed to me
+ return sim.inventory[i]-sim.backlog[i]+pipelineTotal(sim,i)+owed;
+}
+function baseStockOrder(sim,i){
+ const target=sim.forecast[i]*COVER+SAFETY;
+ return Math.max(0,Math.min(500,Math.round(target-inventoryPosition(sim,i))));
+}
+function enqueue(sim,i,qty){ // arrives after lead weeks
+ sim.pipeline[i][sim.pipeline[i].length-1]+=qty;
+}
+function advancePipeline(sim,i){ // returns this week's arrival, shifts pipeline
+ const arrived=sim.pipeline[i].shift();sim.pipeline[i].push(0);return arrived;
+}
+function stepSim(sim,userOrder){
+ if(sim.week>=sim.weeks)return null;
+ sim.week++;
+ const ext=sim.demandSeries[sim.week-1];
+ const arrivals=[0,1,2,3].map(i=>advancePipeline(sim,i));
+ for(let i=0;i<4;i++)sim.inventory[i]+=arrivals[i];
+ const demands=[ext,sim.prevOrders[0],sim.prevOrders[1],sim.prevOrders[2]];
+ const records=[];
+ for(let i=0;i<4;i++){
+  const need=demands[i]+sim.backlog[i];
+  const shipped=Math.min(sim.inventory[i],need);
+  sim.inventory[i]-=shipped;sim.backlog[i]=need-shipped;
+  if(i>0)enqueue(sim,i-1,shipped); // shipment to downstream, arrives in lead weeks
+  const hc=sim.inventory[i]*HOLDING,sc=sim.backlog[i]*STOCKOUT;
+  sim.holdingCosts[i]+=hc;sim.stockoutCosts[i]+=sc;sim.costs[i]+=hc+sc;
+  sim.forecast[i]=ALPHA*demands[i]+(1-ALPHA)*sim.forecast[i];
+  records.push({inventory:sim.inventory[i],backlog:sim.backlog[i],arrivals:arrivals[i],
+    shipped,demand:demands[i],order:0,cost:hc+sc,holdingCost:hc,stockoutCost:sc});
+ }
+ const orders=[0,1,2,3].map(i=>{
+  if(i===sim.userEchelon&&userOrder!=null)return Math.max(0,Math.min(500,Math.round(userOrder)));
+  return baseStockOrder(sim,i);
+ });
+ orders.forEach((q,i)=>{records[i].order=q;sim.orderHistory[i].push(q);sim.inventoryHistory[i].push(sim.inventory[i])});
+ enqueue(sim,3,orders[3]); // factory production into its own pipeline
+ sim.prevOrders=orders.slice();
+ const rec={week:sim.week,demand:ext,records};
+ sim.history.push(rec);
+ return rec;
+}
+function runSimulation(opts){
+ const sim=createSim(opts);
+ while(sim.week<sim.weeks)stepSim(sim,null);
+ return sim;
+}
+function bullwhip(sim){
+ const dv=variance(sim.demandSeries.slice(0,sim.week));
+ return ECHELONS.map((e,i)=>{
+  const ov=variance(sim.orderHistory[i]);
+  return{name:e.name,orderVariance:ov,demandVariance:dv,ratio:dv>0?ov/dv:null};
+ });
+}
+function summary(sim){
+ return{week:sim.week,totalCost:sim.costs.reduce((a,b)=>a+b,0),
+  perEchelon:ECHELONS.map((e,i)=>({name:e.name,cost:sim.costs[i],holding:sim.holdingCosts[i],
+   stockout:sim.stockoutCosts[i],inventory:sim.inventory[i],backlog:sim.backlog[i]})),
+  bullwhip:bullwhip(sim)};
+}
+// ---- UI ----
+const $=id=>document.getElementById(id);
+let sim=null;
+function newGame(){
+ sim=createSim({pattern:$("patternSel").value,seed:+$("seedIn").value||7,
+  weeks:Math.max(10,Math.min(104,+$("weeksIn").value||52)),userEchelon:+$("roleSel").value});
+ render("新局開始！"+(sim.userEchelon>=0?"你扮演"+ECHELONS[sim.userEchelon].name+"，每週決定訂單量。":"全 AI 旁觀模式，按自動跑完或逐週推進。"));
+}
+function render(msg){
+ if(msg)$("msg").textContent=msg;
+ $("weekLabel").textContent="— 第 "+sim.week+" / "+sim.weeks+" 週"+(sim.week?"，本週消費者需求 "+sim.demandSeries[sim.week-1]:"");
+ $("chainBox").innerHTML=ECHELONS.map((e,i)=>
+  (i?'<span class="arrow">⬅</span>':"")+
+  '<div class="ech'+(i===sim.userEchelon?" me":"")+'"><b style="color:'+e.color+'">'+e.name+(i===sim.userEchelon?"（你）":"")+'</b>'+
+  '<div>庫存：'+sim.inventory[i]+'</div><div>欠單：'+sim.backlog[i]+'</div>'+
+  '<div>在途：'+pipelineTotal(sim,i)+'（'+sim.pipeline[i].join(" / ")+'）</div>'+
+  '<div>上週訂單：'+(sim.orderHistory[i].length?sim.orderHistory[i][sim.orderHistory[i].length-1]:"—")+'</div>'+
+  '<div>累計成本：$'+sim.costs[i].toFixed(1)+'</div></div>').join("");
+ drawChart();renderBull();renderCost();
+}
+function drawChart(){
+ const c=$("chartCanvas");if(!c||!c.getContext)return;const ctx=c.getContext("2d");if(!ctx)return;
+ const W=c.width,H=c.height;ctx.clearRect(0,0,W,H);
+ ctx.strokeStyle="#334155";ctx.strokeRect(40,10,W-60,H-50);
+ ctx.fillStyle="#94a3b8";ctx.font="14px sans-serif";ctx.fillText("單位",4,24);ctx.fillText("週 →",W-70,H-8);
+ if(!sim.week)return;
+ let max=10;sim.orderHistory.forEach(a=>a.forEach(v=>max=Math.max(max,v)));
+ sim.inventoryHistory.forEach(a=>a.forEach(v=>max=Math.max(max,v)));
+ const X=w=>40+(W-60)*(sim.weeks<=1?0:w/(sim.weeks-1)),Y=v=>10+(H-50)*(1-v/max);
+ // demand dashed
+ ctx.strokeStyle="#e2e8f0";ctx.setLineDash([5,4]);ctx.beginPath();
+ sim.demandSeries.slice(0,sim.week).forEach((v,w)=>w?ctx.lineTo(X(w),Y(v)):ctx.moveTo(X(w),Y(v)));ctx.stroke();ctx.setLineDash([]);
+ ECHELONS.forEach((e,i)=>{
+  ctx.strokeStyle=e.color;ctx.lineWidth=2;ctx.beginPath();
+  sim.orderHistory[i].forEach((v,w)=>w?ctx.lineTo(X(w),Y(v)):ctx.moveTo(X(w),Y(v)));ctx.stroke();
+  ctx.globalAlpha=0.45;ctx.beginPath();
+  sim.inventoryHistory[i].forEach((v,w)=>w?ctx.lineTo(X(w),Y(v)):ctx.moveTo(X(w),Y(v)));ctx.stroke();ctx.globalAlpha=1;
+ });
+ $("chartLegend").innerHTML='<span style="color:#e2e8f0">- - 消費者需求</span>　'+ECHELONS.map(e=>'<span style="color:'+e.color+'">■</span> '+e.name+'訂單（實線）／庫存（淡線）').join("　");
+}
+function renderBull(){
+ const b=bullwhip(sim),max=Math.max(1,...b.map(x=>x.orderVariance));
+ $("bullBox").innerHTML=b.map((x,i)=>
+  '<div class="bar"><span class="nm">'+x.name+'</span><span class="tr"><span class="fl" style="display:block;width:'+(100*x.orderVariance/max)+'%;background:'+ECHELONS[i].color+'"></span></span>'+
+  '<span>變異數 '+x.orderVariance.toFixed(1)+(x.ratio!=null?"（比值 "+x.ratio.toFixed(2)+"×）":"")+'</span></div>').join("");
+}
+function renderCost(){
+ const s=summary(sim);
+ $("costBox").innerHTML='<table><tr><th>階層</th><th>持有成本</th><th>缺貨成本</th><th>總成本</th><th>期末庫存</th><th>期末欠單</th></tr>'+
+  s.perEchelon.map(p=>'<tr><td>'+p.name+'</td><td>$'+p.holding.toFixed(1)+'</td><td>$'+p.stockout.toFixed(1)+'</td><td><b>$'+p.cost.toFixed(1)+'</b></td><td>'+p.inventory+'</td><td>'+p.backlog+'</td></tr>').join("")+
+  '</table><p>全供應鏈總成本：<b>$'+s.totalCost.toFixed(1)+'</b>'+(sim.week>=sim.weeks?"（遊戲結束！試著換個階層或需求型態，比較總成本）":"")+'</p>';
+}
+function stepUI(){
+ if(!sim)newGame();
+ if(sim.week>=sim.weeks){render("已跑完 "+sim.weeks+" 週，按「開始新局」再來。");return}
+ const q=sim.userEchelon>=0?+$("orderIn").value: null;
+ const rec=stepSim(sim,q);
+ render("第 "+rec.week+" 週：消費者需求 "+rec.demand+"，各階層訂單 "+rec.records.map(r=>r.order).join(" / ")+"（零售→工廠）。");
+}
+function autoUI(){
+ if(!sim)newGame();
+ const saved=sim.userEchelon;sim.userEchelon=-1;
+ while(sim.week<sim.weeks)stepSim(sim,null);
+ sim.userEchelon=saved;
+ render("已自動跑完 "+sim.weeks+" 週。看長鞭效應圖：上游訂單變異數是否遠大於下游？");
+}
+function init(){
+ $("btnReset").addEventListener("click",newGame);
+ $("btnStep").addEventListener("click",stepUI);
+ $("btnAuto").addEventListener("click",autoUI);
+ ["roleSel","patternSel"].forEach(id=>$(id).addEventListener("change",newGame));
+ newGame();
+}
+window.__app={ECHELONS,HOLDING,STOCKOUT,demandAt,variance,createSim,stepSim,runSimulation,
+ baseStockOrder,inventoryPosition,pipelineTotal,enqueue,advancePipeline,bullwhip,summary,mulberry32,
+ getSim:()=>sim,newGame,stepUI,autoUI};
+if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",init);else init();
+</script>
+</body>
+</html>
